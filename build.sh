@@ -59,11 +59,24 @@ mkdir -p "$out/icons"
 
 # The classifier: internal/work compiled to WebAssembly with the standard Go toolchain. wasm/main.go
 # imports hellogitty's internal packages, which Go only allows from inside that module, so it is
-# built from a temporary folder in the checkout and the folder is removed afterwards.
-wasmdir="$(mktemp -d "$root/.hellogitty-ext-wasm.XXXXXX")"
+# built from a package directory inside the checkout and the directory is removed afterwards.
+#
+# Reproducibility (two back-to-back builds give a byte-identical board.wasm and zip on one Go
+# toolchain version) needs BOTH of these lines, together:
+#   1. A FIXED build-directory name: the Go toolchain hashes the package import path into
+#      the binary even under -trimpath, so a different mktemp suffix each run shifts bytes
+#      inside board.wasm.
+#   2. -buildid= on the linker: the toolchain otherwise embeds a fresh 92-byte go:buildid
+#      custom section near the start of the wasm (visible in `hexdump -C`), which drifts
+#      between runs.
+wasmdir="$root/.hellogitty-ext-wasm-build"
+rm -rf "$wasmdir"
+mkdir -p "$wasmdir"
 trap 'rm -rf "$wasmdir"' EXIT
 cp "$here/wasm/main.go" "$wasmdir/"
-(cd "$root" && GOOS=js GOARCH=wasm go build -trimpath -ldflags="-s -w" -o "$out/board.wasm" "./$(basename "$wasmdir")")
+(cd "$root" && GOOS=js GOARCH=wasm go build -trimpath \
+    -ldflags="-s -w -buildid=" \
+    -o "$out/board.wasm" "./.hellogitty-ext-wasm-build")
 goroot="$(go env GOROOT)"
 for f in "$goroot/lib/wasm/wasm_exec.js" "$goroot/misc/wasm/wasm_exec.js"; do
   if [[ -f "$f" ]]; then cp "$f" "$out/wasm_exec.js"; break; fi

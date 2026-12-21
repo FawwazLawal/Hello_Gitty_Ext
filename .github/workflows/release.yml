@@ -1,0 +1,113 @@
+# Builds HelloGitty for Chrome for every version tag and gives it a release page.
+#
+# The tag is the version: v0.2.27 builds manifest.json version 0.2.27, and the page is titled with
+# the patch number in brackets after its version, "v0.2.0 (27) - Black Bombay (baby)", the same way
+# HelloGitty's releases are. The page carries the zip from ./build.sh, its sha256 in checksums.txt,
+# and the CHANGELOG section for that release as its notes.
+#
+# The build embeds a fixed HelloGitty release, never its default branch, so a tag always builds the
+# same files: the tag's CHANGELOG section names it ("Embeds HelloGitty v0.2.0 (47), tag `v0.2.47`."),
+# and the run stops if that line is missing.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to build and release, such as v0.2.27"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Release name and embedded HelloGitty
+        id: meta
+        run: |
+          set -euo pipefail
+          version="${TAG#v}"
+          manifest=$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' manifest.json | head -n1)
+          if [ "$manifest" != "$version" ]; then
+            echo "manifest.json version is $manifest, but the tag is $TAG" >&2
+            exit 1
+          fi
+          IFS=. read -r major minor patch <<< "$version"
+          shown="$TAG"
+          case "$patch" in
+            ''|*[!0-9]*) ;;                                  # a prerelease keeps its own name
+            0) ;;                                             # the publish that starts a version
+            *) shown="v$major.$minor.0 ($patch)" ;;
+          esac
+          title="$shown"
+          if [ "$major" = 0 ]; then title="$title - Black Bombay (baby)"; elif [ "$major" = 1 ]; then title="$title - Black Bombay"; fi
+          # The CHANGELOG section headed with this release's name, from the tagged commit.
+          awk -v h="## $shown · " '
+            index($0, h) == 1 { on = 1; next }
+            on && /^## / { exit }
+            on { print }' CHANGELOG.md > notes.md
+          if ! grep -q '[^[:space:]]' notes.md; then
+            echo "CHANGELOG.md has no section headed \"## $shown · \"" >&2
+            exit 1
+          fi
+          hg=$(grep -m1 -o 'Embeds HelloGitty [^,]*, tag `v[0-9][0-9.]*`' notes.md | sed 's/.*tag `\(v[0-9.]*\)`.*/\1/' || true)
+          if [ -z "$hg" ]; then
+            echo "the CHANGELOG section for $shown does not name the HelloGitty tag it embeds" >&2
+            exit 1
+          fi
+          {
+            echo "title=$title"
+            echo "hellogitty=$hg"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Check out HelloGitty ${{ steps.meta.outputs.hellogitty }}
+        uses: actions/checkout@v4
+        with:
+          repository: FawwazLawal/hellogitty
+          ref: ${{ steps.meta.outputs.hellogitty }}
+          path: hellogitty
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26.9"
+          cache-dependency-path: hellogitty/go.sum
+
+      - name: Build
+        env:
+          HELLOGITTY_ROOT: ${{ github.workspace }}/hellogitty
+        run: |
+          set -euo pipefail
+          ./build.sh
+          zip="dist/hellogitty-extension-${TAG#v}.zip"
+          [ -f "$zip" ] || { echo "$zip was not built" >&2; exit 1; }
+          mkdir -p release
+          cp "$zip" release/
+          (cd release && sha256sum -- * > checksums.txt)
+          cat release/checksums.txt
+
+      - name: Release page
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: ${{ steps.meta.outputs.title }}
+        run: |
+          set -euo pipefail
+          # Only the highest version is marked latest, so an older tag run by hand doesn't take its place.
+          highest=$(git tag -l 'v*' --sort=-v:refname | head -n1)
+          latest=false; [ "$TAG" = "$highest" ] && latest=true
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TITLE" --notes-file notes.md --latest="$latest"
+            gh release upload "$TAG" release/* --clobber
+          else
+            gh release create "$TAG" release/* --verify-tag --title "$TITLE" --notes-file notes.md --latest="$latest"
+          fi
