@@ -58,7 +58,15 @@ The first path that contains `web/index.html` wins. If none does, the script fai
 
 ### Output
 
-The build produces `dist/hellogitty/` (the unpacked extension) and `dist/hellogitty-extension-<version>.zip` (for the Chrome Web Store). Builds are deterministic: fixed timestamps and a sorted file list make the zip byte-identical across runs.
+The build produces `dist/hellogitty/` (the unpacked extension) and `dist/hellogitty-extension-<version>.zip` (for the Chrome Web Store).
+
+Builds are reproducible: on one Go toolchain version and with the same build env (`HELLOGITTY_ROOT`, `HELLOGITTY_CLIENT_ID`, `HELLOGITTY_EXCHANGE_URL`), two back-to-back runs give a byte-identical `board.wasm` and a byte-identical zip. The three measures that make it hold:
+
+- the Go wasm build is pinned with `-trimpath -ldflags="-s -w -buildid="` — `-buildid=` clears the ~92-byte `go:buildid` custom section the toolchain otherwise embeds;
+- the Go package directory is a fixed name (`.hellogitty-ext-wasm-build`) rebuilt from scratch each run, since the package import path feeds the toolchain's hashes even under `-trimpath`;
+- the zip is written from a sorted file list with `zip -X`, and every output file is `touch`-stamped to `202001010000` before zipping.
+
+Expected sources of variance that are NOT reproducibility bugs: a different Go toolchain version, a different `wasm_exec.js`, or different values of the `HELLOGITTY_*` env vars.
 
 ## Files
 
